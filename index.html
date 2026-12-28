@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>CRIF Loan Totaller</title>
+<meta name="claude:search" content="Upload CRIF consumer credit report PDFs and get the total disbursed amount or high credit across active and closed loans. Files are read inside the browser. A ledger-style calculator with a per-account table and a copyable summary.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{color-scheme:light;--bg:#eef2f7;--card:#fff;--ink:#10253f;--mute:#53657d;--line:#c9d4e3;--accent:#12477a;--on:#fff;--warn:#8a4b00;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0d1724;--card:#142234;--ink:#e6eef8;--mute:#9db0c8;--line:#2c4058;--accent:#8fc0f2;--on:#0d1724;--warn:#ffc170}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0d1724;--card:#142234;--ink:#e6eef8;--mute:#9db0c8;--line:#2c4058;--accent:#8fc0f2;--on:#0d1724;--warn:#ffc170}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:820px;margin:auto;padding:24px 16px}
+h1{margin:0;font-size:1.7rem}p{color:var(--mute);margin:6px 0 16px}
+#drop{display:block;border:2px dashed var(--accent);border-radius:8px;padding:28px;text-align:center;background:var(--card);cursor:pointer}
+#drop:focus-within{outline:3px solid var(--accent)}
+input[type=file]{position:absolute;opacity:0;width:1px}
+section{background:var(--card);border-top:4px solid var(--accent);margin-top:20px;padding:16px}
+h2{font-size:1.1rem;margin:0}
+.total{font-size:2.3rem;font-weight:700;font-variant-numeric:tabular-nums;border-bottom:4px double var(--line);margin:4px 0 8px}
+.wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:.9rem;font-variant-numeric:tabular-nums}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+.n{text-align:right}.warn{color:var(--warn);font-weight:600}
+button{background:var(--accent);color:var(--on);border:0;border-radius:6px;padding:9px 16px;font:inherit;cursor:pointer;margin-top:12px}
+</style>
+<main>
+<h1>CRIF Loan Totaller</h1>
+<p>Total disbursed amount / high credit of all active and closed loans. Your PDF is read on this device and is not uploaded anywhere.</p>
+<label id="drop">Choose or drop CRIF report PDFs<input id="file" type="file" accept="application/pdf" multiple></label>
+<div id="out" aria-live="polite"></div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+<script>
+const out=document.getElementById('out'),drop=document.getElementById('drop');
+const rs=n=>'₹'+n.toLocaleString('en-IN');
+const num=s=>Number(s.replace(/,/g,''));
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e};
+
+async function readLines(file){
+  const pdf=await pdfjsLib.getDocument({data:await file.arrayBuffer()}).promise,lines=[];
+  for(let p=1;p<=pdf.numPages;p++){
+    const items=(await (await pdf.getPage(p)).getTextContent()).items.filter(i=>i.str.trim());
+    items.sort((a,b)=>b.transform[5]-a.transform[5]);
+    const rows=[];
+    for(const i of items){
+      const y=i.transform[5],last=rows[rows.length-1];
+      if(last&&last.y-y<4)last.items.push(i);else rows.push({y,items:[i]});
+    }
+    for(const r of rows)lines.push(r.items.sort((a,b)=>a.transform[4]-b.transform[4]).map(i=>i.str.trim()).join(' '));
+  }
+  return lines;
+}
+
+function parse(lines){
+  const accounts=[];let cur=null,name='',summary=null;
+  for(const line of lines){
+    const c=line.replace(/\s/g,'');
+    const nm=!name&&line.match(/Name\s*:\s*(.*?)\s*DOB/);if(nm)name=nm[1];
+    const t=line.match(/^Total\s+(\d+)\s+(\d+)\s+\d+\s+[\d,]+\s+[\d,]+$/);
+    if(t&&!summary)summary={count:+t[1],active:+t[2]};
+    const h=line.match(/Account\s*Type\s*:\s*(.*?)\s*Credit\s*Grantor\s*:\s*(\S*)/);
+    if(h){cur={type:h[1],lender:h[2],text:'',tag:''};accounts.push(cur);continue}
+    if(/Inquiries\(reported|AdvancedOverlap/i.test(c))cur=null;
+    if(!cur)continue;
+    cur.text+=c+'\n';
+    const tag=line.match(/^(ACTIVE|CLOSED)\b/);if(tag)cur.tag=tag[1];
+  }
+  for(const a of accounts){
+    const get=re=>(a.text.match(re)||[])[1];
+    const amt=get(/HighCredit:([\d,]+)/),bal=get(/CurrentBalance:([\d,]+)/);
+    a.amount=amt?num(amt):null;
+    a.date=get(/DisbursedDate:(\d\d-\d\d-\d{4})/)||'';
+    a.owner=get(/Ownership:([A-Za-z-]+)/)||'';
+    const closed=/ClosedDate:\d\d-\d\d-\d{4}/.test(a.text);
+    a.status=a.tag==='ACTIVE'?'Active':(closed||a.tag==='CLOSED'||(bal&&num(bal)===0))?'Closed':'Active';
+    a.use=a.amount!==null;
+  }
+  return {accounts,name,summary};
+}
+
+function show(file,{accounts,name,summary}){
+  const s=el('section');out.prepend(s);
+  s.append(el('h2',(name||'Name not found')+' ('+file+')'));
+  if(!accounts.length){s.append(el('p','No loan accounts found. Check that this is a text CRIF PDF, not a scan or photo.','warn'));return}
+  const total=el('div','','total'),split=el('p');s.append(total,split);
+  const active=accounts.filter(a=>a.status==='Active').length;
+  const missing=accounts.filter(a=>a.amount===null).length;
+  let check;
+  if(!summary)check=el('p','Account Summary could not be read. Verify the account count yourself.','warn');
+  else if(summary.count!==accounts.length||summary.active!==active||missing)
+    check=el('p',`Please verify: summary shows ${summary.count} accounts (${summary.active} active); this read ${accounts.length} (${active} active), ${missing} without an amount.`,'warn');
+  else check=el('p',`Matches Account Summary: ${summary.count} accounts, ${summary.active} active.`);
+  s.append(check);
+  const wrap=el('div','','wrap'),table=el('table'),head=el('tr');
+  ['Count','#','Type','Lender','Disbursed on','Ownership','Status','Amount'].forEach((h,i)=>head.append(el('th',h,i===7?'n':'')));
+  table.append(head);
+  const sum=st=>accounts.filter(a=>a.use&&(!st||a.status===st)).reduce((x,a)=>x+a.amount,0);
+  const update=()=>{total.textContent=rs(sum());split.textContent=`Active ${rs(sum('Active'))}, closed ${rs(sum('Closed'))}`};
+  accounts.forEach((a,i)=>{
+    const tr=el('tr'),td=el('td'),box=el('input');
+    box.type='checkbox';box.checked=a.use;box.disabled=a.amount===null;box.setAttribute('aria-label','Count account '+(i+1));
+    box.onchange=()=>{a.use=box.checked;update()};
+    td.append(box);tr.append(td);
+    [i+1,a.type,a.lender,a.date,a.owner,a.status].forEach(v=>tr.append(el('td',v)));
+    tr.append(el('td',a.amount===null?'Not found':rs(a.amount),'n'));
+    table.append(tr);
+  });
+  wrap.append(table);s.append(wrap);update();
+  const b=el('button','Copy summary');
+  b.onclick=async()=>{
+    const text=`${name}\nTotal disbursed / high credit: ${rs(sum())}\nActive: ${rs(sum('Active'))}\nClosed: ${rs(sum('Closed'))}\nAccounts counted: ${accounts.filter(a=>a.use).length} of ${accounts.length}`;
+    try{await navigator.clipboard.writeText(text);b.textContent='Copied'}catch(e){const pre=el('pre',text);s.append(pre)}
+  };
+  s.append(b);
+}
+
+async function handle(files){
+  for(const f of files){
+    try{show(f.name,parse(await readLines(f)))}
+    catch(e){out.prepend(el('p',`Could not read ${f.name}. If it has a password, save an unlocked copy and try again.`,'warn'))}
+  }
+}
+document.getElementById('file').onchange=e=>{handle([...e.target.files]);e.target.value=''};
+drop.ondragover=e=>e.preventDefault();
+drop.ondrop=e=>{e.preventDefault();handle([...e.dataTransfer.files])};
+</script>
+</html>
