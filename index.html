@@ -115,10 +115,14 @@ function show(file,{accounts,name,summary}){
   s.append(b);
 }
 
+let run=0;
 async function handle(files){
+  if(!files.length)return;
+  const id=++run;
+  out.replaceChildren();
   for(const f of files){
-    try{show(f.name,parse(await readLines(f)))}
-    catch(e){out.prepend(el('p',`Could not read ${f.name}. If it has a password, save an unlocked copy and try again.`,'warn'))}
+    try{const result=parse(await readLines(f));if(id!==run)return;show(f.name,result)}
+    catch(e){if(id!==run)return;out.prepend(el('p',`Could not read ${f.name}. If it has a password, save an unlocked copy and try again.`,'warn'))}
   }
 }
 document.getElementById('file').onchange=e=>{handle([...e.target.files]);e.target.value=''};
